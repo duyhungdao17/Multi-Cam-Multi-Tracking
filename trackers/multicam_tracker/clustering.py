@@ -16,30 +16,57 @@ class Clustering:
     def __init__(self, appearance_thresh=0.25, euc_thresh=0.2, match_thresh=0.8, map_size=None):
         self.appearance_thresh = appearance_thresh
         self.match_thresh = match_thresh
-        if map_size:
-            self.euc_thresh = euc_thresh
+        self.euc_thresh = euc_thresh
         self.max_len = 1
+
+        # --- Khởi tạo threshold mặc định cho các scene custom ---
+        self.hw_thresh = 1.5
+        self.has_points_thresh = 6
+        self.has_heads_thresh = 0
+        self.num_kpts_thresh = 16
+        self.emb_thresh = 0.3
+
+        # --- History để cập nhật dần ---
+        self.euc_history = []
+        self.emb_history = []
 
     def update(self, trackers, cur_frame, scene):
         matched_ids = []
         tracker_pairs = list(combinations(trackers, 2))
 
-        if int(scene.split('_')[1]) in range(61, 71):
+        try:
+            scene_id = int(scene.split('_')[1])
+        except (IndexError, ValueError):
+            scene_id = -1  # scene custom
+
+        # Thiết lập thresholds dựa trên scene_id
+        if scene_id in range(61, 71):
             hw_thresh, has_points_thresh, has_heads_thresh, num_kpts_thresh = 1.25, 6, -1, 16
             emb_thresh = 0.30
             euc_thresh = 1
-        elif int(scene.split('_')[1]) in range(71, 81):
+        elif scene_id in range(71, 81):
             hw_thresh, has_points_thresh, has_heads_thresh, num_kpts_thresh = 1.5, 8, 2, 18
             emb_thresh = 0.325
             euc_thresh = 1
-        elif int(scene.split('_')[1]) in range(81, 91):
+        elif scene_id in range(81, 91):
             hw_thresh, has_points_thresh, has_heads_thresh, num_kpts_thresh = 1.5, 8, 2, 18
             emb_thresh = 0.30
             euc_thresh = 1.5
         else:
-            print('Not Test Set Scene')
-            raise
+            # --- Không dùng giá trị mặc định cứng, dùng giá trị học được ---
+            hw_thresh = self.hw_thresh
+            has_points_thresh = self.has_points_thresh
+            has_heads_thresh = self.has_heads_thresh
+            num_kpts_thresh = self.num_kpts_thresh
+            emb_thresh = self.emb_thresh
+            # euc_thresh dùng moving average nếu có dữ liệu trước đó
+            if self.euc_history:
+                euc_thresh = np.mean(self.euc_history[-20:])  # trung bình 20 frame gần nhất
+            else:
+                euc_thresh = self.euc_thresh
+            print(f"[INFO] Custom scene or unknown scene: '{scene}', sử dụng threshold học được")
 
+        # reset matched_dist
         for tracker in trackers:
             for track in tracker.tracked_stracks:
                 track.matched_dist = None
@@ -91,8 +118,19 @@ class Clustering:
             emb_dists = matching.embedding_distance(a_features, b_features) / 2
 
             if 0 not in emb_dists.shape:
-                norm_emb_dists = (emb_dists - np.min(emb_dists)) / (np.max(emb_dists) - np.min(emb_dists))
-                norm_euc_dists = (euc_dists - np.min(euc_dists)) / (np.max(euc_dists) - np.min(euc_dists))
+                min_val = np.min(emb_dists)
+                max_val = np.max(emb_dists)
+
+                if max_val - min_val > 1e-6:  # tránh chia cho 0
+                    norm_emb_dists = (emb_dists - min_val) / (max_val - min_val)
+                else:
+                    norm_emb_dists = np.zeros_like(emb_dists)  # hoặc giữ nguyên emb_dists
+
+                denom = np.max(euc_dists) - np.min(euc_dists)
+                if denom == 0:
+                    norm_euc_dists = np.zeros_like(euc_dists)
+                else:
+                    norm_euc_dists = (euc_dists - np.min(euc_dists)) / denom
 
                 dists = np.zeros_like(euc_dists)
                 for i in range(len(dists)):
@@ -136,6 +174,29 @@ class Clustering:
                 dist = euc_dists[id_atrack][id_btrack] * emb_dists[id_atrack][id_btrack]
                 a_tracker.tracked_stracks[a_match_to_id[id_atrack]].matched_dist = dist
                 b_tracker.tracked_stracks[b_match_to_id[id_btrack]].matched_dist = dist
+        # Lưu khoảng cách euclidean và embedding trung bình của frame hiện tại
+        if trackers:
+            all_euc = []
+            all_emb = []
+            for a_tracker, b_tracker in tracker_pairs:
+                a_locations = [t.location[0] for t in a_tracker.tracked_stracks]
+                b_locations = [t.location[0] for t in b_tracker.tracked_stracks]
+                a_features = [t.curr_feat for t in a_tracker.tracked_stracks]
+                b_features = [t.curr_feat for t in b_tracker.tracked_stracks]
+                if a_locations and b_locations:
+                    all_euc.append(np.mean(matching.euclidean_distance(a_locations, b_locations)))
+                if a_features and b_features:
+                    all_emb.append(np.mean(matching.embedding_distance(a_features, b_features)))
+            if all_euc:
+                self.euc_history.append(np.mean(all_euc))
+            if all_emb:
+                self.emb_history.append(np.mean(all_emb))
+            # Cập nhật threshold embedding và euclidean cho custom_scene
+            if scene_id == -1:
+                if self.euc_history:
+                    self.euc_thresh = np.mean(self.euc_history[-20:])
+                if self.emb_history:
+                    self.emb_thresh = np.mean(self.emb_history[-20:])
 
         total_objects = [[track.t_global_id, track.curr_feat, track.location[0], track.pose, track.img_path, track.tlbr] for tracker in trackers for track in tracker.tracked_stracks if track.global_id != -1]        
         # total_objects = [[track.t_global_id, track.curr_feat, track.location[0], track.pose] for tracker in trackers for track in tracker.tracked_stracks if track.global_id != -1]
@@ -246,10 +307,20 @@ class Clustering:
                 emb_dists = group_dists(emb_dists, [1 for _ in range(len(sct_features))], length_mcts, shape, normalize=False)
                 euc_dists = matching.euclidean_distance(sct_locations, mct_centroids) / self.max_len
 
-                norm_emb_dists = (emb_dists - np.min(emb_dists)) / (np.max(emb_dists) - np.min(emb_dists))
-                norm_euc_dists = (euc_dists - np.min(euc_dists)) / (np.max(euc_dists) - np.min(euc_dists))
+                min_val = np.min(emb_dists)
+                max_val = np.max(emb_dists)
+                if max_val - min_val > 1e-6:  # tránh chia cho 0
+                    norm_emb_dists = (emb_dists - min_val) / (max_val - min_val)
+                else:
+                    norm_emb_dists = np.zeros_like(emb_dists)  # hoặc giữ nguyên emb_dists
 
-                dists = 0.5 * norm_euc_dists + 0.5 * norm_emb_dists
+                denom = np.max(euc_dists) - np.min(euc_dists)
+                if denom == 0:
+                    norm_euc_dists = np.zeros_like(euc_dists)
+                else:
+                    norm_euc_dists = (euc_dists - np.min(euc_dists)) / denom
+
+                    dists = 0.5 * norm_euc_dists + 0.5 * norm_emb_dists
 
             matches, u_scts, u_mcts = matching.linear_assignment(dists, thresh=0.999)
             for isct, imct in matches:

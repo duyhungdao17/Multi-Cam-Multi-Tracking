@@ -147,10 +147,15 @@ class MCTracker:
         # self.match_thresh = 0.99
         self.max_len = 1
 
-        self.clustering = AgglomerativeClustering(n_clusters=2, affinity='cosine', linkage='average')
+        self.clustering = AgglomerativeClustering(n_clusters=2, metric='cosine', linkage='average')
         # self.clustering = AgglomerativeClustering(n_clusters=2, metric='cosine', linkage='ward')
 
-        if int(scene.split('_')[1]) in range(61, 71):
+        try:
+            scene_num = int(scene.split('_')[1])
+        except Exception:
+            scene_num = -1  # nếu không có số thì gán mặc định
+
+        if scene_num in range(61, 71):
             self.emb_thresh = 0.30
             self.euc_thresh = 1.5
             self.refine_1st_emb = 0.325
@@ -158,7 +163,7 @@ class MCTracker:
             self.refine_2nd_euc = 1
             self.refine_3rd_emb = 0.30
 
-        elif int(scene.split('_')[1]) in range(71, 81):
+        elif scene_num in range(71, 81):
             self.emb_thresh = 0.325
             self.euc_thresh = 1.5
             self.refine_1st_emb = 0.325
@@ -166,7 +171,7 @@ class MCTracker:
             self.refine_2nd_euc = 1
             self.refine_3rd_emb = 0.325
 
-        elif int(scene.split('_')[1]) in range(81, 91):
+        elif scene_num in range(81, 91):
             self.emb_thresh = 0.35
             self.euc_thresh = 1.5
             self.refine_1st_emb = 0.25
@@ -175,8 +180,13 @@ class MCTracker:
             self.refine_3rd_emb = 0.30
 
         else:
-            print('Not Test Set Scene')
-            raise
+            print(f"[INFO] Custom scene detected ({scene}), using default thresholds.")
+            self.emb_thresh = 0.32
+            self.euc_thresh = 1.5
+            self.refine_1st_emb = 0.32
+            self.refine_2nd_emb = 0.33
+            self.refine_2nd_euc = 1
+            self.refine_3rd_emb = 0.31
     
     def update(self, trackers, groups, scene=None):
         self.frame_id += 1
@@ -239,8 +249,18 @@ class MCTracker:
                 rerank_dists = matching.embedding_distance(exist_features, new_features) / 2.0
                 emb_dists = grouping_rerank(rerank_dists, lengths_exists, lengths_new, shape, normalize=False)
                 euc_dists = matching.euclidean_distance(exist_centroids, new_centroids) / self.max_len
-                norm_emb_dists = (emb_dists - np.min(emb_dists)) / (np.max(emb_dists) - np.min(emb_dists))
-                norm_euc_dists = (euc_dists - np.min(euc_dists)) / (np.max(euc_dists) - np.min(euc_dists))
+                
+                min_val = np.min(emb_dists)
+                max_val = np.max(emb_dists)
+                if max_val - min_val > 1e-6:  # tránh chia cho 0
+                    norm_emb_dists = (emb_dists - min_val) / (max_val - min_val)
+                else:
+                    norm_emb_dists = np.zeros_like(emb_dists)  # hoặc giữ nguyên emb_dists
+                denom = np.max(euc_dists) - np.min(euc_dists)
+                if denom == 0:
+                    norm_euc_dists = np.zeros_like(euc_dists)
+                else:
+                    norm_euc_dists = (euc_dists - np.min(euc_dists)) / denom
                 dists = 0.5 * norm_euc_dists + 0.5 * norm_emb_dists
                 dists[euc_dists > 1] = 1.0
         else:
@@ -312,8 +332,18 @@ class MCTracker:
             emb_dists = grouping_rerank(rerank_dists, lengths_exists, lengths_new, shape, normalize=False)
             euc_dists = matching.euclidean_distance(exist_centroids, new_centroids) / self.max_len
 
-            norm_emb_dists = (emb_dists - np.min(emb_dists)) / (np.max(emb_dists) - np.min(emb_dists))
-            norm_euc_dists = (euc_dists - np.min(euc_dists)) / (np.max(euc_dists) - np.min(euc_dists))
+            min_val = np.min(emb_dists)
+            max_val = np.max(emb_dists)
+
+            if max_val - min_val > 1e-6:  # tránh chia cho 0
+                norm_emb_dists = (emb_dists - min_val) / (max_val - min_val)
+            else:
+                norm_emb_dists = np.zeros_like(emb_dists)  # hoặc giữ nguyên emb_dists
+            denom = np.max(euc_dists) - np.min(euc_dists)
+            if denom == 0:
+                norm_euc_dists = np.zeros_like(euc_dists)
+            else:
+                norm_euc_dists = (euc_dists - np.min(euc_dists)) / denom
             dists = 0.5 * norm_euc_dists + 0.5 * norm_emb_dists
 
             if shape == (1,1): dists = emb_dists
